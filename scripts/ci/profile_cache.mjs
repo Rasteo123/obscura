@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import {
+  copyFile,
   mkdtemp,
   readFile,
   stat,
@@ -72,7 +73,7 @@ async function trial(dir, paths, mode = "profile") {
       "--max-connections",
       "1",
       "--storage-dir",
-      dir,
+      mode === "relative" ? "." : dir,
       "--ready-file",
       ready,
       ...(mode === "normal" ? [] : ["--cache-scripts"]),
@@ -155,7 +156,7 @@ async function trial(dir, paths, mode = "profile") {
       ]);
       numbers.push(trace.length - initial);
     }
-    if (mode === "profile") {
+    if (mode === "profile" || mode === "relative") {
       await call("Network.flushScriptCache");
       const persisted = await stat(join(dir, "script-cache-v1.json"));
       assert(persisted.size > 0);
@@ -210,6 +211,14 @@ try {
     );
   }
   assert.deepEqual(await trial(profileA, ["/enabled"]), [1]);
+  const first = join(root, "first");
+  const second = join(root, "second");
+  await mkdir(second);
+  assert.deepEqual(await trial(first, ["/a", "/b"], "relative"), [14, 1]);
+  assert.deepEqual(await trial(first, ["/b"], "relative"), [1]);
+  const cache = "script-cache-v1.json";
+  await copyFile(join(first, cache), join(second, cache));
+  assert.deepEqual(await trial(second, ["/c"], "relative"), [14]);
   const file = join(profileA, "script-cache-v1.json");
   const raw = await readFile(file, "utf8");
   assert(!/synthetic-cookie|do-not-replay|set-cookie|127\.0\.0\.1/i.test(raw));

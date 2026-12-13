@@ -69,9 +69,13 @@ impl ScriptKey {
         // Never put arbitrary query strings (for instance access tokens) in the cache.
         let mut versioned = url.path().split(['/', '.', '-']).any(is_hash);
         if let Some(query) = url.query() {
-            let (field, version) = query.split_once('=').unwrap_or(("", query));
-            if !matches!(field, "" | "v" | "ver" | "rev" | "version" | "ts" | "_")
-                || version.is_empty()
+            let version = match query.split_once('=') {
+                Some(("v" | "ver" | "rev" | "version", value)) => value,
+                Some(("ts" | "_", value)) if value.bytes().all(|b| b.is_ascii_digit()) => value,
+                None if is_hash(query) || query.bytes().all(|b| b.is_ascii_digit()) => query,
+                _ => return None,
+            };
+            if version.is_empty()
                 || version.len() > 64
                 || !version
                     .bytes()
@@ -246,6 +250,11 @@ fn regular(meta: &fs::Metadata) -> bool {
 
 impl ProfileScripts {
     pub(crate) fn load(dir: &Path) -> Self {
+        // Bind entries to the resolved profile even if two processes both
+        // use --storage-dir . from different working directories.
+        let Ok(dir) = std::path::absolute(dir) else {
+            return Self::default();
+        };
         let file = dir.join(NAME);
         let mut cache = Self {
             file: Some(file.clone()),
@@ -395,6 +404,43 @@ mod tests {
             redirected_from: vec![],
         };
         (key, response)
+    }
+
+    #[test]
+    fn ambiguous_query_parameters_do_not_extend_script_lifetime() {
+        let page = Url::parse("https://example.test/book").unwrap();
+        let req = ResourceRequest::subresource(ResourceType::Script, &page);
+        for query in ["debug", "=debug", "v=1&debug", "ts=debug", "_=debug"] {
+            let url = page.join(&format!("/js/app.js?{query}")).unwrap();
+            assert!(ScriptKey::for_request(&url, &req).is_none(), "{query}");
+        }
+        for query in [
+            "17000000",
+            "deadbeef",
+            "v=release-1",
+            "rev=1.2",
+            "ts=1234",
+            "_=1234",
+        ] {
+            let (key, _) = sample(&format!("/js/app.js?{query}"));
+            assert_eq!(key.max_age(), VERSIONED, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_relative_profile_resolves_to_its_absolute_directory() {
+        let root = std::env::current_dir().unwrap();
+        let temp = tempfile::tempdir_in(&root).unwrap();
+        let relative = temp.path().strip_prefix(&root).unwrap();
+        let mut writer = ProfileScripts::load(relative);
+        let (key, response) = sample("/script.js");
+        writer.insert(&key, &response, Duration::ZERO).unwrap();
+        writer.save().unwrap();
+        let mut reader = ProfileScripts::load(temp.path());
+        assert_eq!(
+            reader.get(&key, &response.url, MAX_BODY).unwrap().body,
+            response.body
+        );
     }
 
     #[test]
