@@ -799,6 +799,7 @@ fn is_v8_free_method(method: &str) -> bool {
             | "Network.enable"
             | "Network.disable"
             | "Network.setCacheDisabled"
+            | "Network.flushScriptCache"
             | "Network.setRequestInterception"
             | "Network.setBlockedURLs"
             | "Network.setExtraHTTPHeaders"

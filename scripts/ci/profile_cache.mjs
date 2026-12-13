@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 const exe = resolve(process.argv[2]);
 const root = await mkdtemp(join(tmpdir(), "obscura-test-"));
 const profileA = join(root, "profile-a"),
-  profileB = join(root, "profile-b");
+  profileB = join(root, "Профиль B");
 const trace = [];
 const server = createServer((req, res) => {
   const path = req.url;
@@ -55,7 +55,7 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const site = "http://127.0.0.1:" + server.address().port;
-async function trial(dir, paths) {
+async function trial(dir, paths, mode = "profile") {
   await mkdir(dir, { recursive: true });
   const ready = join(await mkdtemp(root + "/run-"), "ready.json");
   const env = { ...process.env, HOME: root, TMPDIR: root };
@@ -75,7 +75,7 @@ async function trial(dir, paths) {
       dir,
       "--ready-file",
       ready,
-      "--cache-scripts",
+      ...(mode === "normal" ? [] : ["--cache-scripts"]),
     ],
     { env, stdio: ["ignore", "ignore", "inherit"], cwd: dir },
   );
@@ -120,7 +120,13 @@ async function trial(dir, paths) {
       if (msg.method === "Target.attachedToTarget")
         sessionId = msg.params.sessionId;
     };
-    const t = await call("Target.createTarget", { url: "about:blank" });
+    const context =
+      mode === "incognito" ? await call("Target.createBrowserContext") : {};
+    if (mode === "incognito") assert(context.browserContextId);
+    const t = await call("Target.createTarget", {
+      url: "about:blank",
+      ...context,
+    });
     await delay(90);
     if (!sessionId)
       sessionId = (
@@ -131,6 +137,8 @@ async function trial(dir, paths) {
       ).sessionId;
     for (const d of ["Page.enable", "Network.enable", "Runtime.enable"])
       await call(d);
+    if (mode === "disabled")
+      await call("Network.setCacheDisabled", { cacheDisabled: true });
     const numbers = [];
     for (const p of paths) {
       const initial = trace.length;
@@ -147,13 +155,24 @@ async function trial(dir, paths) {
       ]);
       numbers.push(trace.length - initial);
     }
-    await call("Network.flushScriptCache");
-    const persisted = await stat(join(dir, "script-cache-v1.json"));
-    assert(persisted.size > 0);
+    if (mode === "profile") {
+      await call("Network.flushScriptCache");
+      const persisted = await stat(join(dir, "script-cache-v1.json"));
+      assert(persisted.size > 0);
+    }
     await new Promise((ok) => {
       ws.onclose = ok;
       ws.close();
     });
+    if (mode === "disconnect") {
+      // A slow filesystem may finish the atomic write after WebSocket close.
+      const file = join(dir, "script-cache-v1.json");
+      for (let i = 0; i < 100; i++) {
+        if (await stat(file).catch(() => null)) break;
+        await delay(30);
+      }
+      assert((await stat(file)).size > 0);
+    }
     await delay(260);
     return numbers;
   } finally {
@@ -176,12 +195,21 @@ async function trial(dir, paths) {
 try {
   const a = await trial(profileA, ["/a", "/b"]);
   const b = await trial(profileA, ["/c", "/new1", "/new2"]);
-  const c = await trial(profileB, ["/different"]);
+  const c = await trial(profileB, ["/different"], "disconnect");
   const d = await trial(profileA, ["/new3"]);
   console.log(JSON.stringify({ a, b, c, d, requests: trace.length }));
   assert.deepEqual([a, b, c, d], [[14, 1], [1, 2, 1], [14], [1]]);
   assert.deepEqual(await trial(profileA, ["/dynamic", "/dynamic"]), [2, 2]);
   assert.deepEqual(await trial(profileA, ["/dynamic"]), [2]);
+  assert.deepEqual(await trial(profileB, ["/restart"]), [1]);
+  for (const mode of ["normal", "incognito", "disabled"]) {
+    assert.deepEqual(
+      await trial(profileA, ["/first", "/second"], mode),
+      [14, 14],
+      mode,
+    );
+  }
+  assert.deepEqual(await trial(profileA, ["/enabled"]), [1]);
   const file = join(profileA, "script-cache-v1.json");
   const raw = await readFile(file, "utf8");
   assert(!/synthetic-cookie|do-not-replay|set-cookie|127\.0\.0\.1/i.test(raw));
@@ -191,7 +219,7 @@ try {
   assert.deepEqual(await trial(profileA, ["/new4"]), [14]);
   assert.deepEqual(await trial(profileA, ["/new5"]), [1]);
   console.log(
-    "PASS same origin, restart, version delta, isolated profile, corruption recovery and script execution",
+    "PASS restart, version delta, isolation, cache settings, recovery and script execution",
   );
 } finally {
   server.close();

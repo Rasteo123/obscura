@@ -2764,7 +2764,7 @@ fn fast_path_response(
 
     let result = match req.method.as_str() {
         "Browser.close" => Some(json!({})),
-        "Network.enable" | "Network.setCacheDisabled" | "Network.setRequestInterception" |
+        "Network.enable" | "Network.setRequestInterception" |
         "Page.setInterceptFileChooserDialog" |
         "Runtime.runIfWaitingForDebugger" | "Runtime.discardConsoleEntries" |
         "Performance.enable" | "Log.enable" | "Security.enable" |
