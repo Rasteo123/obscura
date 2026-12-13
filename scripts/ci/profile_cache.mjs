@@ -20,7 +20,7 @@ const trace = [];
 const server = createServer((req, res) => {
   const path = req.url;
   trace.push(path);
-  if (path.startsWith("/js/")) {
+  if (path.startsWith("/js/") || path === "/site/challenge.js") {
     const version = path.includes("v=2") ? "2" : "1";
     res.writeHead(200, {
       "content-type": "application/javascript; charset=utf-8",
@@ -39,17 +39,15 @@ const server = createServer((req, res) => {
       "cache-control": "no-store",
       "set-cookie": "session=synthetic-cookie; Path=/; Max-Age=3600; HttpOnly",
     });
-    let v = path.includes("new") ? "2" : "1";
+    const v = path.includes("new") ? "2" : "1";
     res.end(
       "<!doctype html><body><h1>Test</h1>" +
         Array.from(
           { length: 13 },
           (_, i) =>
-            '<script src="/js/fixture-' +
-            i +
-            ".js?v=" +
-            (i === 12 ? v : "1") +
-            '"></script>',
+            i === 0 && path === "/dynamic"
+              ? '<script src="/site/challenge.js"></script>'
+              : `<script src="/js/fixture-${i}.js?v=${i === 12 ? v : "1"}"></script>`,
         ).join("") +
         "</body>",
     );
@@ -182,6 +180,8 @@ try {
   const d = await trial(profileA, ["/new3"]);
   console.log(JSON.stringify({ a, b, c, d, requests: trace.length }));
   assert.deepEqual([a, b, c, d], [[14, 1], [1, 2, 1], [14], [1]]);
+  assert.deepEqual(await trial(profileA, ["/dynamic", "/dynamic"]), [2, 2]);
+  assert.deepEqual(await trial(profileA, ["/dynamic"]), [2]);
   const file = join(profileA, "script-cache-v1.json");
   const raw = await readFile(file, "utf8");
   assert(!/synthetic-cookie|do-not-replay|set-cookie|127\.0\.0\.1/i.test(raw));
@@ -195,4 +195,5 @@ try {
   );
 } finally {
   server.close();
+  await rm(root, { recursive: true, force: true, maxRetries: 3 });
 }

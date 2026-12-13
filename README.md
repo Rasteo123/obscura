@@ -511,6 +511,7 @@ This optional mode uses the default transport and one worker. Give each profile 
 The cache belongs to the default context. Incognito contexts do not inherit it.
 
 Same-origin classic JavaScript with a cacheable response can be reused across pages and restarts, including pages with cookies.
+Only root .js files and scripts under /assets/, /js/, /static/, /scripts/ and /dist/ qualify.
 The browser never replays Set-Cookie or stores request headers or document bodies in the cache.
 The full script address determines the entry, so changing a version or path requests the new script.
 A response stays fresh for at most one hour, or 48 hours for versioned URLs and fingerprinted paths.

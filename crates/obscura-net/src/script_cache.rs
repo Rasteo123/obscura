@@ -56,6 +56,16 @@ impl ScriptKey {
         {
             return None;
         }
+        // A service route ending in .js can produce a fresh, per-page
+        // response. Limit this opt-in to root files and static asset trees.
+        let path = url.path().strip_prefix('/')?;
+        if path.contains('/')
+            && !["assets/", "js/", "static/", "scripts/", "dist/"]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+        {
+            return None;
+        }
         // Never put arbitrary query strings (for instance access tokens) in the cache.
         let mut versioned = url.path().split(['/', '.', '-']).any(is_hash);
         if let Some(query) = url.query() {
@@ -440,6 +450,8 @@ mod tests {
         for path in [
             "/app.js?token=sample",
             "/file.json",
+            "/site/challenge.js",
+            "/api/status.js",
             "https://other.test/library.js",
         ] {
             let req = ResourceRequest::subresource(ResourceType::Script, &page);
