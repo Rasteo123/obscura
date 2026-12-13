@@ -504,6 +504,22 @@ connections it already has until they close (or the drain timeout passes), then
 exits. Each recycle is logged with its reason.
 Worker errors remain visible on stderr.
 
+### Persistent script cache
+
+For a single-client CDP server, run `obscura serve --storage-dir PROFILE --max-connections 1 --cache-scripts`.
+This optional mode uses the default transport and one worker. Give each profile its own directory.
+The cache belongs to the default context. Incognito contexts do not inherit it.
+
+Same-origin classic JavaScript with a cacheable response can be reused across pages and restarts, including pages with cookies.
+The browser never replays Set-Cookie or stores request headers or document bodies in the cache.
+The full script address determines the entry, so changing a version or path requests the new script.
+A response stays fresh for at most one hour, or 48 hours for versioned URLs and fingerprinted paths.
+Shorter HTTP freshness limits win. Scripts without a usable lifetime or Last-Modified date are fetched normally.
+
+The server saves up to 40 scripts of 384 KiB each in `script-cache-v1.json` on disconnect.
+A CDP client can also call `Network.flushScriptCache` before closing. Delete that file with the browser closed to clear it.
+Keep the directory private. Checksums detect corruption, they cannot authenticate a profile supplied by someone else.
+
 ### `obscura fetch <URL>`
 
 Fetch and render a single page.

@@ -13,6 +13,7 @@ use tokio::sync::{RwLock, watch};
 use url::Url;
 
 use crate::cookies::{same_site, CookieJar, SameSiteContext};
+use crate::script_cache::{ProfileScripts, ScriptKey};
 use crate::interceptor::{InterceptAction, RequestInterceptor};
 
 fn configured_root_paths() -> Vec<std::path::PathBuf> {
@@ -975,6 +976,7 @@ const RESOURCE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct ResourceCacheKey {
+    script: Option<ScriptKey>,
     url: String,
     resource_type: ResourceType,
     mode: RequestMode,
@@ -1002,6 +1004,8 @@ struct ResourceCache {
 #[derive(Default)]
 struct ResourceLoaderState {
     cache: ResourceCache,
+    scripts: Option<ProfileScripts>,
+    scripts_disabled: bool,
     shared_fetches: HashMap<ResourceCacheKey, SharedFetchSender>,
 }
 
@@ -1391,6 +1395,23 @@ impl ObscuraHttpClient {
         self.fetch_request_uncached(method, url, body, callbacks, request, headers).await
     }
 
+    /// Opt in to a private cache on this client only. Incognito clients never inherit it.
+    pub fn enable_profile_script_cache(&self, dir: &std::path::Path) {
+        let scripts = ProfileScripts::load(dir);
+        lock_resource_loader(&self.resource_loader).scripts = Some(scripts);
+    }
+
+    pub fn save_profile_script_cache(&self) -> std::io::Result<()> {
+        if let Some(scripts) = lock_resource_loader(&self.resource_loader).scripts.as_mut() {
+            scripts.save()?;
+        }
+        Ok(())
+    }
+
+    pub fn set_script_cache_disabled(&self, disabled: bool) {
+        lock_resource_loader(&self.resource_loader).scripts_disabled = disabled;
+    }
+
     async fn resource_cache_key(
         &self,
         method: &Method,
@@ -1423,7 +1444,21 @@ impl ObscuraHttpClient {
         }) {
             return None;
         }
-        if request.sends_credentials_to(url)
+        let script = if request.resource_type == ResourceType::Script {
+            let loader = lock_resource_loader(&self.resource_loader);
+            if loader.scripts.is_some() && loader.scripts_disabled { return None; }
+            if loader.scripts.is_some() && extra_headers.is_empty()
+                && validate_url(url, self.allow_private_network).is_ok()
+                && !self.block_trackers
+            {
+                ScriptKey::for_request(url, request)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if script.is_none() && request.sends_credentials_to(url)
             && !self
                 .cookie_jar
                 .get_cookie_header_in_context(url, SameSiteContext::SameSite)
@@ -1436,8 +1471,12 @@ impl ObscuraHttpClient {
             resource_type: request.resource_type,
             mode: request.mode,
             credentials: request.credentials,
-            initiator: request.initiator.as_ref().map(ToString::to_string),
-            referrer: request.referrer.as_ref().map(ToString::to_string),
+            // Eligible scripts are same-origin and cannot vary by referrer.
+            initiator: request.initiator.as_ref().map(|u| {
+                if script.is_some() { u.origin().ascii_serialization() } else { u.to_string() }
+            }),
+            referrer: request.referrer.as_ref().filter(|_| script.is_none()).map(ToString::to_string),
+            script,
             user_agent: self.user_agent.read().await.clone(),
             extra_headers,
             max_response_bytes: request.max_response_bytes,
@@ -1472,7 +1511,11 @@ impl ObscuraHttpClient {
         // second leader after the first request has already populated it.
         let acquisition = {
             let mut loader = lock_resource_loader(&self.resource_loader);
-            if let Some(response) = loader.cache.get(&cache_key) {
+            let hit = match (&cache_key.script, loader.scripts.as_mut()) {
+                (Some(key), Some(store)) => store.get(key, url, request.max_response_bytes),
+                _ => loader.cache.get(&cache_key),
+            };
+            if let Some(response) = hit {
                 Acquisition::Cached(response)
             } else if let Some(sender) = loader.shared_fetches.get(&cache_key) {
                 Acquisition::Follower(sender.subscribe())
@@ -1547,6 +1590,16 @@ impl ObscuraHttpClient {
                     )
                     .await;
                 let shared_outcome = match &result {
+                    Ok(response) if cache_key.script.is_some() => {
+                        let mut loader = lock_resource_loader(&self.resource_loader);
+                        match (&cache_key.script, loader.scripts.as_mut()) {
+                            (Some(key), Some(store)) if response.url == *url => store
+                                .insert(key, response, request_started.elapsed())
+                                .map(SharedFetchOutcome::Cacheable)
+                                .unwrap_or(SharedFetchOutcome::RetryUncoalesced),
+                            _ => SharedFetchOutcome::RetryUncoalesced,
+                        }
+                    }
                     Ok(response) => {
                         let expiry = response_cache_lifetime(response, request_started.elapsed())
                             .and_then(|lifetime| Instant::now().checked_add(lifetime));
@@ -2023,6 +2076,7 @@ mod resource_cache_tests {
     fn cache_test_resource(name: &str) -> (ResourceCacheKey, Response) {
         let url = Url::parse(&format!("https://example.test/{name}.js")).unwrap();
         let key = ResourceCacheKey {
+            script: None,
             url: url.to_string(),
             resource_type: ResourceType::Script,
             mode: RequestMode::NoCors,

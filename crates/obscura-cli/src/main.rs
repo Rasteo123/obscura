@@ -153,6 +153,10 @@ enum Command {
         #[arg(long)]
         storage_dir: Option<std::path::PathBuf>,
 
+        /// Persist first-party scripts for a single client with --storage-dir.
+        #[arg(long)]
+        cache_scripts: bool,
+
         /// Recursively load TTF, TTC, OTF, and OTC files from this directory.
         /// Repeat for multiple directories. Requires a render-enabled build.
         #[arg(long = "font-dir", value_name = "DIR")]
@@ -745,11 +749,15 @@ async fn run_cli() -> anyhow::Result<()> {
             ready_file,
             allow_file_access,
             storage_dir,
+            cache_scripts,
             font_dirs,
             quiet: _,
         }) => {
             let user_agent = merge_user_agent(global_user_agent.clone(), user_agent);
             let storage_dir = merge_storage_dir(global_storage_dir.clone(), storage_dir);
+            if cache_scripts && workers != 1 {
+                anyhow::bail!("--cache-scripts requires --workers 1");
+            }
             let policy = pool::RecyclePolicy {
                 max_connections: worker_max_connections,
                 max_rss_mb: worker_max_rss,
@@ -820,7 +828,7 @@ async fn run_cli() -> anyhow::Result<()> {
                 )
                 .await?;
             } else {
-                obscura_cdp::start_with_serve_options_and_platform(
+                obscura_cdp::start_with_profile_options(
                     port,
                     &host,
                     proxy,
@@ -832,6 +840,7 @@ async fn run_cli() -> anyhow::Result<()> {
                     max_connections,
                     stealth_platform,
                     ready_file.as_deref(),
+                    cache_scripts,
                 )
                 .await?;
             }

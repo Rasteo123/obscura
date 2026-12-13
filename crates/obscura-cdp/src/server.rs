@@ -424,6 +424,31 @@ pub async fn start_with_serve_options_and_platform(
     platform: StealthPlatform,
     ready_file: Option<&Path>,
 ) -> anyhow::Result<()> {
+    start_with_profile_options(
+        port, host, proxy, stealth, user_agent, allow_file_access, storage_dir,
+        allow_private_network, max_connections, platform, ready_file, false,
+    ).await
+}
+
+/// CDP server with an optional, single-client private script cache.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_with_profile_options(
+    port: u16,
+    host: &str,
+    proxy: Option<String>,
+    stealth: bool,
+    user_agent: Option<String>,
+    allow_file_access: bool,
+    storage_dir: Option<std::path::PathBuf>,
+    allow_private_network: bool,
+    max_connections: usize,
+    platform: StealthPlatform,
+    ready_file: Option<&Path>,
+    cache_scripts: bool,
+) -> anyhow::Result<()> {
+    if cache_scripts && (storage_dir.is_none() || max_connections != 1 || stealth) {
+        anyhow::bail!("--cache-scripts requires --storage-dir, --max-connections 1 and the default transport");
+    }
     let ip: std::net::IpAddr = host
         .parse()
         .map_err(|e| anyhow::anyhow!("invalid --host '{}': {}", host, e))?;
@@ -722,6 +747,7 @@ pub async fn start_with_serve_options_and_platform(
             persistence_lock.clone(),
             shutdown_notify.clone(),
             live_connections.clone(),
+            cache_scripts,
         );
     }
 
@@ -899,6 +925,7 @@ fn run_connection(
     persistence_lock: Arc<std::sync::Mutex<()>>,
     shutdown_notify: Arc<Notify>,
     live_connections: Arc<AtomicUsize>,
+    cache_scripts: bool,
 ) {
     // Releases the slot reserved by the accept loop when the thread unwinds,
     // however it exits — clean close, error return, or panic. A plain
@@ -930,6 +957,11 @@ fn run_connection(
             let default_context = Arc::new(
                 context_template.connection_copy("default".to_string()),
             );
+            // The profile belongs to the default connection only. Incognito
+            // contexts have independent clients and cannot use its cache.
+            if let Some(dir) = context_template.storage_dir.as_deref().filter(|_| cache_scripts) {
+                default_context.http_client.enable_profile_script_cache(dir);
+            }
             let initial_cookies = default_context.cookie_jar.get_all_cookies();
             let initial_local_storage = default_context.local_storage.isolated_snapshot();
             let persisted_context = default_context.clone();
@@ -1036,6 +1068,9 @@ fn run_connection(
                     &persisted_context.local_storage,
                 );
                 persistence_context.save_storage();
+                if let Err(error) = persisted_context.http_client.save_profile_script_cache() {
+                    tracing::warn!("Failed to persist cached scripts: {error}");
+                }
             }
 
             drop(persisted_context);
@@ -3631,7 +3666,7 @@ mod tests {
             stream.set_nodelay(true).unwrap();
             let context = crate::dispatch::CdpContext::new().default_context;
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, false);
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -3689,7 +3724,7 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let context = crate::dispatch::CdpContext::new().default_context;
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(Notify::new()), live_server);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(Notify::new()), live_server, false);
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
@@ -3754,7 +3789,7 @@ mod tests {
                 let (stream, _) = listener.accept().await.unwrap();
                 live_server.fetch_add(1, Ordering::AcqRel);
                 super::run_connection(stream.into_std().unwrap(), context.clone(), context.clone(),
-                    Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server.clone());
+                    Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server.clone(), false);
             }
         });
         for _ in 0..8 {
@@ -3830,7 +3865,7 @@ mod tests {
             stream.set_nodelay(true).unwrap();
             let context = crate::dispatch::CdpContext::new().default_context;
             super::run_connection(stream.into_std().unwrap(), context.clone(), context,
-                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server);
+                Arc::new(std::sync::Mutex::new(())), Arc::new(tokio::sync::Notify::new()), live_server, false);
         });
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/devtools/browser")).await.unwrap();
         accept.await.unwrap();
